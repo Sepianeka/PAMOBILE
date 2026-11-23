@@ -24,3 +24,4 @@ class CoinWiseApp extends StatelessWidget {
     );
   }
 }
+

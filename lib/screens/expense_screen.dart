@@ -26,14 +26,17 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
   final _formKey = GlobalKey<FormState>();
   final _amountController = TextEditingController();
   final _noteController = TextEditingController();
+  final _listController = ScrollController();
   String _category = _categories.first;
   DateTime _date = DateTime.now();
   bool _saving = false;
+  int? _editingExpenseId;
 
   @override
   void dispose() {
     _amountController.dispose();
     _noteController.dispose();
+    _listController.dispose();
     super.dispose();
   }
 
@@ -51,28 +54,83 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
   Future<void> _save() async {
     if (_saving || !_formKey.currentState!.validate()) return;
     final amount = double.parse(_amountController.text);
+    final editingId = _editingExpenseId;
     setState(() => _saving = true);
     try {
-      await AppState.instance.addExpense(
-        amount: amount,
-        category: _category,
-        note: _noteController.text,
-        date: _date,
-      );
+      if (editingId == null) {
+        await AppState.instance.addExpense(
+          amount: amount,
+          category: _category,
+          note: _noteController.text,
+          date: _date,
+        );
+      } else {
+        final updated = await AppState.instance.updateExpense(
+          id: editingId,
+          amount: amount,
+          category: _category,
+          note: _noteController.text,
+          date: _date,
+        );
+        if (!updated) {
+          throw StateError('Catatan pengeluaran tidak ditemukan.');
+        }
+      }
       if (!mounted) return;
       _amountController.clear();
       _noteController.clear();
       setState(() {
         _date = DateTime.now();
         _category = _categories.first;
+        _editingExpenseId = null;
         _saving = false;
       });
-      showSnack(context, 'Pengeluaran berhasil disimpan');
+      showSnack(
+        context,
+        editingId == null
+            ? 'Pengeluaran berhasil disimpan'
+            : 'Pengeluaran berhasil diperbarui',
+      );
     } catch (error) {
       if (!mounted) return;
       setState(() => _saving = false);
-      showSnack(context, 'Gagal menyimpan pengeluaran: $error', error: true);
+      showSnack(
+        context,
+        '${editingId == null ? 'Gagal menyimpan' : 'Gagal memperbarui'} '
+        'pengeluaran: $error',
+        error: true,
+      );
     }
+  }
+
+  void _startEditing(Map<String, dynamic> expense) {
+    setState(() {
+      _editingExpenseId = expense['id'] as int;
+      _amountController.text =
+          (expense['amount'] as num).toDouble().toStringAsFixed(0);
+      _noteController.text = expense['note'] as String;
+      _category = expense['category'] as String;
+      _date = DateTime.fromMillisecondsSinceEpoch(expense['waktu'] as int);
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _listController.hasClients) {
+        _listController.animateTo(
+          0,
+          duration: const Duration(milliseconds: 250),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  void _cancelEditing() {
+    _amountController.clear();
+    _noteController.clear();
+    setState(() {
+      _editingExpenseId = null;
+      _category = _categories.first;
+      _date = DateTime.now();
+    });
   }
 
   Future<void> _confirmDelete(int id) async {
@@ -97,7 +155,9 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
     if (confirmed != true) return;
     try {
       await AppState.instance.deleteExpense(id);
-      if (mounted) showSnack(context, 'Pengeluaran dihapus');
+      if (!mounted) return;
+      if (_editingExpenseId == id) _cancelEditing();
+      showSnack(context, 'Pengeluaran dihapus');
     } catch (error) {
       if (mounted) {
         showSnack(context, 'Gagal menghapus pengeluaran: $error', error: true);
@@ -126,6 +186,7 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
         builder: (context, _) {
           final expenses = app.expenses;
           return ListView(
+            controller: _listController,
             padding: const EdgeInsets.all(16),
             children: [
               AppCard(
@@ -156,10 +217,14 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
-                        'Pengeluaran baru',
-                        style: TextStyle(
-                            fontWeight: FontWeight.w700, fontSize: 16),
+                      Text(
+                        _editingExpenseId == null
+                            ? 'Pengeluaran baru'
+                            : 'Edit pengeluaran',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 16,
+                        ),
                       ),
                       const SizedBox(height: 12),
                       TextFormField(
@@ -182,6 +247,7 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
                       ),
                       const SizedBox(height: 12),
                       DropdownButtonFormField<String>(
+                        key: ValueKey<int?>(_editingExpenseId),
                         initialValue: _category,
                         decoration:
                             const InputDecoration(labelText: 'Kategori'),
@@ -216,11 +282,23 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
                       ),
                       const SizedBox(height: 8),
                       PrimaryButton(
-                        label: 'Simpan Pengeluaran',
-                        icon: Icons.save_outlined,
+                        label: _editingExpenseId == null
+                            ? 'Simpan Pengeluaran'
+                            : 'Perbarui Pengeluaran',
+                        icon: _editingExpenseId == null
+                            ? Icons.save_outlined
+                            : Icons.edit_outlined,
                         loading: _saving,
                         onPressed: _save,
                       ),
+                      if (_editingExpenseId != null)
+                        Align(
+                          alignment: Alignment.center,
+                          child: TextButton(
+                            onPressed: _saving ? null : _cancelEditing,
+                            child: const Text('Batal mengedit'),
+                          ),
+                        ),
                     ],
                   ),
                 ),
@@ -274,11 +352,38 @@ class _ExpenseScreenState extends State<ExpenseScreen> {
                           rupiah(expense['amount'] as num),
                           style: const TextStyle(fontWeight: FontWeight.w700),
                         ),
-                        IconButton(
-                          tooltip: 'Hapus catatan',
-                          onPressed: () => _confirmDelete(expense['id'] as int),
-                          icon: const Icon(Icons.delete_outline,
-                              color: AppColors.danger),
+                        PopupMenuButton<String>(
+                          tooltip: 'Aksi catatan',
+                          onSelected: (action) {
+                            if (action == 'edit') {
+                              _startEditing(expense);
+                            } else if (action == 'delete') {
+                              _confirmDelete(expense['id'] as int);
+                            }
+                          },
+                          itemBuilder: (_) => const [
+                            PopupMenuItem(
+                              value: 'edit',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.edit_outlined),
+                                  SizedBox(width: 8),
+                                  Text('Edit'),
+                                ],
+                              ),
+                            ),
+                            PopupMenuItem(
+                              value: 'delete',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.delete_outline,
+                                      color: AppColors.danger),
+                                  SizedBox(width: 8),
+                                  Text('Hapus'),
+                                ],
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),

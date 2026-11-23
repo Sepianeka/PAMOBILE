@@ -326,6 +326,39 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<bool> updateExpense({
+    required int id,
+    required double amount,
+    required String category,
+    required String note,
+    required DateTime date,
+  }) async {
+    final db = await _db;
+    final values = {
+      'amount': amount,
+      'category': category,
+      'note': note.trim(),
+      'waktu': date.millisecondsSinceEpoch,
+    };
+    final updated = await db.update(
+      'expenses',
+      values,
+      where: 'id = ? AND user_id = ?',
+      whereArgs: [id, _uid],
+    );
+    if (updated == 0) return false;
+
+    final index = expenses.indexWhere((expense) => expense['id'] == id);
+    if (index >= 0) {
+      expenses[index] = {...expenses[index], ...values};
+      expenses.sort(
+        (a, b) => (b['waktu'] as int).compareTo(a['waktu'] as int),
+      );
+    }
+    notifyListeners();
+    return true;
+  }
+
   Future<void> deleteExpense(int id) async {
     final db = await _db;
     await db.delete('expenses',

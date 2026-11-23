@@ -61,7 +61,8 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     } catch (error) {
       if (mounted) {
-        showSnack(context, 'Gagal menjadwalkan notifikasi: $error', error: true);
+        showSnack(context, 'Gagal menjadwalkan notifikasi: $error',
+            error: true);
       }
     }
   }
@@ -289,7 +290,7 @@ class _HomeScreenState extends State<HomeScreen> {
               style: TextStyle(fontWeight: FontWeight.w700)),
           const SizedBox(height: 8),
           SizedBox(
-            height: 82,
+            height: 104,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               itemCount: w.length,

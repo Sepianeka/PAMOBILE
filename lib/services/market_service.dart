@@ -10,12 +10,14 @@ class MarketResult {
   const MarketResult(this.coins, this.live);
 }
 
-/// Data kripto dari CoinGecko. Jika gagal, otomatis pakai data cadangan.
+/// Mengambil harga kripto dari CoinGecko dan menyediakan cache/contoh saat offline.
 /// API key (opsional): flutter run --dart-define=COINGECKO_KEY=xxxx
 class MarketService {
+  // Daftar aset yang diminta dari API.
   static const _ids = 'bitcoin,ethereum,solana,binancecoin,ripple,dogecoin';
   static List<Coin>? _cache;
 
+  // API key demo opsional; tanpa key, permintaan tetap dicoba tanpa header khusus.
   static Map<String, String> get _headers {
     const k = String.fromEnvironment('COINGECKO_KEY');
     return k.isEmpty ? {} : {'x-cg-demo-api-key': k};
@@ -23,6 +25,7 @@ class MarketService {
 
   static List<Coin> get cached => _cache ?? MockData.coins;
 
+  // Mengubah JSON dari CoinGecko menjadi objek Coin yang dipakai layar aplikasi.
   static List<Coin> _parse(String body) => (jsonDecode(body) as List)
       .map((e) => Coin.fromJson(Map<String, dynamic>.from(e)))
       .toList();
@@ -31,14 +34,18 @@ class MarketService {
     try {
       final uri = Uri.parse(
           'https://api.coingecko.com/api/v3/coins/markets?vs_currency=idr&ids=$_ids&order=market_cap_desc');
-      final r = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 8));
+      final r = await http
+          .get(uri, headers: _headers)
+          .timeout(const Duration(seconds: 8));
       if (r.statusCode != 200) throw Exception('HTTP ${r.statusCode}');
       final list = _parse(r.body);
       if (list.isEmpty) throw Exception('kosong');
       _cache = list;
-      await DbHelper.instance.putCache('coins', r.body); // simpan untuk mode offline
+      await DbHelper.instance
+          .putCache('coins', r.body); // simpan untuk mode offline
       return MarketResult(list, true);
     } catch (_) {
+      // Jika jaringan/API gagal, gunakan data tersimpan; bila belum ada, tampilkan contoh.
       final saved = await DbHelper.instance.getCache('coins');
       if (saved != null) {
         try {
@@ -55,7 +62,9 @@ class MarketService {
     try {
       final uri = Uri.parse(
           'https://api.coingecko.com/api/v3/coins/${coin.id}/market_chart?vs_currency=idr&days=$days');
-      final r = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 8));
+      final r = await http
+          .get(uri, headers: _headers)
+          .timeout(const Duration(seconds: 8));
       if (r.statusCode != 200) throw Exception('HTTP ${r.statusCode}');
       final prices = (jsonDecode(r.body)['prices'] as List)
           .map<double>((e) => (e[1] as num).toDouble())

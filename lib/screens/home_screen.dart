@@ -21,10 +21,17 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  // Mengakses state aplikasi untuk saldo, profil, dan daftar aset pengguna.
   final app = AppState.instance;
+
+  // Future ini mengambil harga pasar dan dipakai FutureBuilder untuk menampilkan hasilnya.
   late Future<MarketResult> _future = MarketService.fetchCoins();
+
+  // Kata kunci yang dipakai untuk menyaring daftar koin.
   String _query = '';
   StreamSubscription<AccelerometerEvent>? _acc;
+
+  // Mencegah satu goyangan memicu pembaruan harga berulang kali.
   DateTime _lastShake = DateTime.fromMillisecondsSinceEpoch(0);
 
   @override
@@ -33,7 +40,9 @@ class _HomeScreenState extends State<HomeScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _scheduleExpenseReminder();
     });
-    // SENSOR 1: Accelerometer. Goyang HP untuk memperbarui harga.
+
+    // Accelerometer mendeteksi goyangan; gabungan tiga sumbu dipakai untuk
+    // mengukur kuat gerakan, lalu jeda 2 detik mencegah pemicu berulang.
     _acc = accelerometerEventStream().listen((e) {
       final g = sqrt(e.x * e.x + e.y * e.y + e.z * e.z);
       if (g > 25 && DateTime.now().difference(_lastShake).inSeconds > 2) {
@@ -45,10 +54,12 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    // Hentikan stream sensor ketika halaman ditutup agar tidak berjalan terus.
     _acc?.cancel();
     super.dispose();
   }
 
+  // Mendaftarkan pengingat lokal satu jam sekali setelah halaman siap.
   Future<void> _scheduleExpenseReminder() async {
     try {
       final scheduled =
@@ -67,11 +78,14 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  // Meminta data harga terbaru lagi, misalnya setelah layar ditarik ke bawah
+  // atau HP digoyangkan.
   void _refresh({bool shake = false}) {
     setState(() => _future = MarketService.fetchCoins());
     if (shake && mounted) showSnack(context, 'HP digoyang: harga diperbarui');
   }
 
+  // Membuka halaman yang berisi pengingat dan status jadwal notifikasi.
   void _openNotifications() {
     Navigator.push(
       context,
@@ -113,6 +127,8 @@ class _HomeScreenState extends State<HomeScreen> {
             const Text('Siap menambah literasi finansial hari ini?',
                 style: TextStyle(color: AppColors.muted)),
             const SizedBox(height: 16),
+            // Menampilkan harga yang baru diambil; gunakan cache jika data
+            // jaringan belum tersedia.
             FutureBuilder<MarketResult>(
               future: _future,
               builder: (context, snap) {
@@ -167,6 +183,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  // Menghitung nilai portofolio simulasi dari saldo dan harga koin saat ini.
   Widget _balanceCard(List<Coin> coins) {
     return ListenableBuilder(
       listenable: app,
@@ -207,6 +224,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  // Tombol pintas menuju simulasi investasi, pengeluaran, game, dan chatbot.
   Widget _quickActions(List<Coin> coins) {
     Widget item(IconData i, String t, VoidCallback f) => Expanded(
           child: GestureDetector(
@@ -237,6 +255,7 @@ class _HomeScreenState extends State<HomeScreen> {
     ]);
   }
 
+  // Kartu progres belajar berisi nilai contoh yang ditampilkan sebagai UI demo.
   Widget _learningCard() {
     return Padding(
       padding: const EdgeInsets.only(top: 16),
@@ -279,6 +298,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  // Hanya menampilkan koin yang sudah ditambahkan pengguna ke watchlist.
   Widget _watchlistRow(List<Coin> coins) {
     return ListenableBuilder(
       listenable: app,
@@ -323,6 +343,8 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  // Menyaring koin berdasarkan nama/simbol; kartu membuka detail dan ikon bintang
+  // menambah atau menghapus koin dari watchlist.
   Widget _coinList(List<Coin> coins) {
     final q = _query.trim().toLowerCase();
     final list = coins
@@ -391,6 +413,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  // Konten misi saat ini berupa teks contoh untuk tampilan demo.
   Widget _missionCard() {
     return Padding(
       padding: const EdgeInsets.only(top: 16),

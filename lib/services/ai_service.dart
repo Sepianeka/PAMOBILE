@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// Jalankan dengan: flutter run --dart-define=GEMINI_KEY=kunci_kamu
 /// Tanpa key, aplikasi memakai jawaban contoh supaya demo tetap jalan.
 class AiService {
+  // Model dicoba berurutan jika model sebelumnya tidak tersedia/gagal.
   static const _models = [
     'gemini-3.8-flash',
     'gemini-3.5-flash-lite',
@@ -15,9 +16,11 @@ class AiService {
   static String _runtimeKey = '';
   static bool _runtimeConfigured = false;
 
+  // Gunakan key yang disetel di aplikasi jika ada; selain itu gunakan key build.
   static String get activeKey => _runtimeConfigured ? _runtimeKey : _buildKey;
   static bool get hasKey => activeKey.isNotEmpty;
 
+  // Memuat key Gemini opsional yang pernah disimpan pada perangkat.
   static Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
     if (prefs.containsKey('gemini_api_key')) {
@@ -26,6 +29,7 @@ class AiService {
     }
   }
 
+  // Menyimpan key yang dimasukkan pengguna tanpa menaruhnya di kode sumber.
   static Future<void> setKey(String key) async {
     _runtimeKey = key.trim();
     final prefs = await SharedPreferences.getInstance();
@@ -41,8 +45,10 @@ class AiService {
       'pakai analogi sederhana, maksimal 120 kata. Jangan memberi saran '
       'investasi pribadi; ingatkan bahwa ini bersifat edukasi.';
 
+  // Mengirim pertanyaan ke Gemini dan mengembalikan teks jawaban untuk chat.
   static Future<String> ask(String question) async {
     if (!hasKey) {
+      // Mode contoh dipakai hanya jika API key tidak tersedia.
       return 'Mode contoh (belum ada GEMINI_KEY). Blockchain adalah buku catatan '
           'digital yang disalin ke banyak komputer. Tiap halaman (blok) terkunci '
           'dengan hash ke halaman sebelumnya, jadi mengubah satu catatan akan '
@@ -61,6 +67,7 @@ class AiService {
                 'x-goog-api-key': key,
               },
               body: jsonEncode({
+                // Instruksi membatasi bahasa, gaya, dan konteks jawaban chatbot.
                 'systemInstruction': {
                   'parts': [
                     {'text': _system}

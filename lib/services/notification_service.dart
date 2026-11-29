@@ -4,10 +4,12 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 class NotificationService {
   NotificationService._();
 
+  // Plugin lokal menampilkan notifikasi tanpa perlu server aplikasi.
   static final _plugin = FlutterLocalNotificationsPlugin();
   static bool _initialized = false;
   static const _expenseReminderId = 1;
 
+  // Inisialisasi plugin cukup dilakukan sekali selama aplikasi berjalan.
   static Future<void> _initialize() async {
     if (!_initialized) {
       await _plugin.initialize(
@@ -24,12 +26,14 @@ class NotificationService {
     }
   }
 
+  // Mengecek apakah pengingat berulang masih tercatat di sistem operasi.
   static Future<bool> isHourlyExpenseReminderScheduled() async {
     await _initialize();
     final pending = await _plugin.pendingNotificationRequests();
     return pending.any((notification) => notification.id == _expenseReminderId);
   }
 
+  // Meminta izin, lalu menjadwalkan pengingat lokal setiap satu jam.
   static Future<bool> scheduleHourlyExpenseReminder() async {
     await _initialize();
 

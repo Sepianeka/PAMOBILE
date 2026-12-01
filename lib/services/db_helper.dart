@@ -1,136 +1,160 @@
+import 'dart:io';
+
+import 'package:hive_flutter/hive_flutter.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
-/// Database lokal SQLite (file: coinwise.db di penyimpanan aplikasi).
+/// Penyimpanan Hive lokal dan import satu kali dari database SQLite lama.
 class DbHelper {
   DbHelper._();
   static final DbHelper instance = DbHelper._();
 
-  Database? _db;
-  Future<Database> get db async => _db ??= await _open();
+  static const _boxName = 'coinwise';
+  static const _migrationKey = '__meta__:sqliteMigrationV1';
+  static const _tables = [
+    'users',
+    'holdings',
+    'watchlist',
+    'blockchain',
+    'skor_game',
+    'saran_kesan',
+    'cache',
+    'expenses',
+  ];
+  static const _idTables = [
+    'users',
+    'blockchain',
+    'skor_game',
+    'saran_kesan',
+    'expenses',
+  ];
 
-  Future<Database> _open() async {
-    final path = p.join(await getDatabasesPath(), 'coinwise.db');
-    return openDatabase(
-      path,
-      version: 2,
-      onConfigure: (d) async => d.execute('PRAGMA foreign_keys = ON'),
-      onCreate: (d, v) async {
-        await d.execute('''
-          CREATE TABLE users(
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            username TEXT NOT NULL UNIQUE,
-            name TEXT NOT NULL,
-            email TEXT NOT NULL UNIQUE,
-            salt TEXT NOT NULL,
-            password_hash TEXT NOT NULL,
-            balance REAL NOT NULL,
-            created_at INTEGER NOT NULL
-          )''');
-        await d.execute('''
-          CREATE TABLE holdings(
-            user_id INTEGER NOT NULL,
-            symbol TEXT NOT NULL,
-            qty REAL NOT NULL,
-            PRIMARY KEY(user_id, symbol),
-            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
-          )''');
-        await d.execute('''
-          CREATE TABLE watchlist(
-            user_id INTEGER NOT NULL,
-            symbol TEXT NOT NULL,
-            PRIMARY KEY(user_id, symbol),
-            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
-          )''');
-        await d.execute('''
-          CREATE TABLE blockchain(
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
-            idx INTEGER NOT NULL,
-            data TEXT NOT NULL,
-            timestamp INTEGER NOT NULL,
-            prev_hash TEXT NOT NULL,
-            nonce INTEGER NOT NULL,
-            hash TEXT NOT NULL,
-            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
-          )''');
-        await d.execute('''
-          CREATE TABLE skor_game(
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
-            skor INTEGER NOT NULL,
-            waktu INTEGER NOT NULL,
-            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
-          )''');
-        await d.execute('''
-          CREATE TABLE saran_kesan(
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
-            rating INTEGER NOT NULL,
-            kategori TEXT NOT NULL,
-            kesan TEXT NOT NULL,
-            saran TEXT NOT NULL,
-            waktu INTEGER NOT NULL,
-            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
-          )''');
-        // Cache API (harga kripto & kurs) agar tetap tampil saat offline.
-        await d.execute('''
-          CREATE TABLE cache(
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL,
-            updated INTEGER NOT NULL
-          )''');
-        await d.execute('''
-          CREATE TABLE expenses(
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
-            amount REAL NOT NULL,
-            category TEXT NOT NULL,
-            note TEXT NOT NULL,
-            waktu INTEGER NOT NULL,
-            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
-          )''');
-      },
-      onUpgrade: (d, oldVersion, newVersion) async {
-        if (oldVersion < 2) {
-          await d.execute('''
-            CREATE TABLE expenses(
-              id INTEGER PRIMARY KEY AUTOINCREMENT,
-              user_id INTEGER NOT NULL,
-              amount REAL NOT NULL,
-              category TEXT NOT NULL,
-              note TEXT NOT NULL,
-              waktu INTEGER NOT NULL,
-              FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
-            )''');
-        }
-      },
-    );
-  }
+  late Box<dynamic> _box;
+  Future<void>? _initializing;
+  final Map<String, int> _nextIds = {};
 
-  Future<void> putCache(String key, String value) async {
-    try {
-      final d = await db;
-      await d.insert(
-        'cache',
-        {
-          'key': key,
-          'value': value,
-          'updated': DateTime.now().millisecondsSinceEpoch
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
-    } catch (_) {}
-  }
+  Future<void> init() => _initializing ??= _open();
 
-  Future<String?> getCache(String key) async {
-    try {
-      final d = await db;
-      final r =
-          await d.query('cache', where: 'key = ?', whereArgs: [key], limit: 1);
-      return r.isEmpty ? null : r.first['value'] as String;
-    } catch (_) {
-      return null;
+  Future<void> _open() async {
+    await Hive.initFlutter();
+    _box = await Hive.openBox<dynamic>(_boxName);
+    await _migrateFromSqlite();
+    for (final table in _idTables) {
+      _nextIds[table] = (_box.get(_nextIdKey(table)) as int?) ?? 0;
     }
   }
+
+  Future<void> _migrateFromSqlite() async {
+    if (_box.get(_migrationKey) == true) return;
+
+    final path = p.join(await getDatabasesPath(), 'coinwise.db');
+    if (!await File(path).exists()) {
+      await _box.put(_migrationKey, true);
+      return;
+    }
+
+    final legacy = await openDatabase(path, readOnly: true);
+    try {
+      final tables = (await legacy.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type = 'table'",
+      ))
+          .map((row) => row['name'] as String)
+          .toSet();
+      final records = <String, dynamic>{};
+      final counters = <String, int>{};
+
+      for (final table in _tables) {
+        if (!tables.contains(table)) continue;
+        for (final row in await legacy.query(table)) {
+          final value = Map<String, dynamic>.from(row);
+          final Object key;
+          if (table == 'cache') {
+            key = value['key'] as String;
+          } else if (table == 'holdings' || table == 'watchlist') {
+            key = '${value['user_id']}:${value['symbol']}';
+          } else {
+            key = value['id'] as int;
+          }
+          records[recordKey(table, key)] = value;
+
+          if (_idTables.contains(table)) {
+            final id = value['id'] as int;
+            if (id > (counters[table] ?? 0)) counters[table] = id;
+          }
+        }
+      }
+
+      for (final entry in counters.entries) {
+        records[_nextIdKey(entry.key)] = entry.value;
+      }
+      if (records.isNotEmpty) await _box.putAll(records);
+      await _box.put(_migrationKey, true);
+    } finally {
+      await legacy.close();
+    }
+  }
+
+  static String recordKey(String table, Object key) => '$table:$key';
+
+  static String _nextIdKey(String table) => '__meta__:nextId:$table';
+
+  List<Map<String, dynamic>> rows(String table) {
+    final prefix = '$table:';
+    return _box
+        .toMap()
+        .entries
+        .where((entry) =>
+            entry.key is String && (entry.key as String).startsWith(prefix))
+        .map((entry) => Map<String, dynamic>.from(entry.value as Map))
+        .toList();
+  }
+
+  Map<String, dynamic>? row(String table, Object key) {
+    final value = _box.get(recordKey(table, key));
+    return value == null ? null : Map<String, dynamic>.from(value as Map);
+  }
+
+  Future<void> put(String table, Object key, Map<String, dynamic> value) =>
+      _box.put(recordKey(table, key), Map<String, dynamic>.from(value));
+
+  Future<int> insert(
+    String table,
+    Map<String, dynamic> value, {
+    Map<String, Map<String, dynamic>> additionalRecords = const {},
+  }) async {
+    final id = (_nextIds[table] ?? 0) + 1;
+    _nextIds[table] = id;
+    final records = <String, dynamic>{
+      recordKey(table, id): {...value, 'id': id},
+      _nextIdKey(table): id,
+      ...additionalRecords,
+    };
+    await _box.putAll(records);
+    return id;
+  }
+
+  Future<void> delete(String table, Object key) =>
+      _box.delete(recordKey(table, key));
+
+  Future<void> deleteWhere(
+    String table,
+    bool Function(Map<String, dynamic>) predicate,
+  ) async {
+    final prefix = '$table:';
+    final keys = <dynamic>[];
+    for (final entry in _box.toMap().entries) {
+      if (entry.key is String &&
+          (entry.key as String).startsWith(prefix) &&
+          predicate(Map<String, dynamic>.from(entry.value as Map))) {
+        keys.add(entry.key);
+      }
+    }
+    await _box.deleteAll(keys);
+  }
+
+  Future<void> putCache(String key, String value) =>
+      put('cache', key, {'key': key, 'value': value});
+
+  Future<String?> getCache(String key) async =>
+      row('cache', key)?['value'] as String?;
 }

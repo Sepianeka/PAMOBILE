@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:get/get.dart';
 import 'screens/splash_screen.dart';
 import 'services/app_state.dart';
 import 'services/ai_service.dart';
@@ -16,7 +17,7 @@ class CoinWiseApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
+    return GetMaterialApp(
       title: 'CoinWise',
       debugShowCheckedModeBanner: false,
       theme: buildTheme(),
@@ -24,4 +25,3 @@ class CoinWiseApp extends StatelessWidget {
     );
   }
 }
-

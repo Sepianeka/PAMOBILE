@@ -33,9 +33,13 @@ class NotificationService {
     return pending.any((notification) => notification.id == _expenseReminderId);
   }
 
-  // Meminta izin, lalu menjadwalkan pengingat lokal setiap satu jam.
+  // Meminta izin, mengganti jadwal lama, lalu menjadwalkan tiap satu jam.
   static Future<bool> scheduleHourlyExpenseReminder() async {
     await _initialize();
+
+    // Hapus jadwal lama lebih dulu agar interval satu menit tidak tertinggal,
+    // termasuk saat izin notifikasi sudah dicabut.
+    await _plugin.cancel(id: _expenseReminderId);
 
     if (defaultTargetPlatform == TargetPlatform.android) {
       final android = _plugin.resolvePlatformSpecificImplementation<
@@ -55,8 +59,6 @@ class NotificationService {
       );
       if (permissionGranted == false) return false;
     }
-
-    if (await isHourlyExpenseReminderScheduled()) return true;
 
     await _plugin.periodicallyShow(
       id: _expenseReminderId,

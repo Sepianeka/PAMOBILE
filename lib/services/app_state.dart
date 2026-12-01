@@ -4,7 +4,6 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:sqflite/sqflite.dart';
 import '../models/models.dart';
 import 'blockchain.dart';
 import 'db_helper.dart';
@@ -16,7 +15,7 @@ class AppUser {
 }
 
 /// State aplikasi. Data akun, saldo, aset, watchlist, blockchain, skor, dan
-/// saran/kesan disimpan di SQLite (lihat db_helper.dart).
+/// saran/kesan disimpan di Hive (lihat db_helper.dart).
 /// SharedPreferences menyimpan session, pengaturan biometrik, dan path foto profil.
 ///
 /// TODO (tahap database online): sinkronkan tabel-tabel ini ke Supabase /
@@ -28,7 +27,10 @@ class AppState extends ChangeNotifier {
   static const double initialBalance = 100000000;
 
   late SharedPreferences _p;
-  Future<Database> get _db => DbHelper.instance.db;
+  Future<DbHelper> get _db async {
+    await DbHelper.instance.init();
+    return DbHelper.instance;
+  }
 
   int? _uid;
   AppUser? user;
@@ -51,6 +53,8 @@ class AppState extends ChangeNotifier {
 
   Future<void> init() async {
     _p = await SharedPreferences.getInstance();
+    // Siapkan Hive dan pindahkan data SQLite lama sebelum memulihkan sesi.
+    await DbHelper.instance.init();
     final s = _p.getString('session');
     if (s != null && !await _load(s)) await _p.remove('session');
   }
@@ -71,8 +75,7 @@ class AppState extends ChangeNotifier {
     return h.toString();
   }
 
-  Future<void> _insertBlock(DatabaseExecutor ex, int uid, Block b) =>
-      ex.insert('blockchain', {
+  Map<String, dynamic> _blockRow(int uid, Block b) => {
         'user_id': uid,
         'idx': b.index,
         'data': b.data,
@@ -80,7 +83,11 @@ class AppState extends ChangeNotifier {
         'prev_hash': b.prevHash,
         'nonce': b.nonce,
         'hash': b.hash,
-      });
+      };
+
+  Future<void> _insertBlock(DbHelper store, int uid, Block b) async {
+    await store.insert('blockchain', _blockRow(uid, b));
+  }
 
   /// Mengembalikan pesan error, atau null jika berhasil.
   Future<String?> register(
@@ -88,32 +95,28 @@ class AppState extends ChangeNotifier {
     final db = await _db;
     final u = username.trim().toLowerCase();
     final e = email.trim().toLowerCase();
-    if ((await db.query('users',
-            where: 'username = ?', whereArgs: [u], limit: 1))
-        .isNotEmpty) {
+    final users = db.rows('users');
+    if (users.any((row) => row['username'] == u)) {
       return 'Username sudah dipakai';
     }
-    if ((await db.query('users', where: 'email = ?', whereArgs: [e], limit: 1))
-        .isNotEmpty) {
+    if (users.any((row) => row['email'] == e)) {
       return 'Email sudah terdaftar';
     }
     final salt = _salt();
     final genesis = Block.genesis();
-    await db.transaction((txn) async {
-      final id = await txn.insert('users', {
-        'username': u,
-        'name': name.trim(),
-        'email': e,
-        'salt': salt,
-        'password_hash': _hash(salt, pw),
-        'balance': initialBalance,
-        'created_at': DateTime.now().millisecondsSinceEpoch,
-      });
-      for (final s in ['BTC', 'ETH', 'SOL']) {
-        await txn.insert('watchlist', {'user_id': id, 'symbol': s});
-      }
-      await _insertBlock(txn, id, genesis);
+    final id = await db.insert('users', {
+      'username': u,
+      'name': name.trim(),
+      'email': e,
+      'salt': salt,
+      'password_hash': _hash(salt, pw),
+      'balance': initialBalance,
+      'created_at': DateTime.now().millisecondsSinceEpoch,
     });
+    for (final s in ['BTC', 'ETH', 'SOL']) {
+      await db.put('watchlist', '$id:$s', {'user_id': id, 'symbol': s});
+    }
+    await _insertBlock(db, id, genesis);
     unawaited(syncUp(u));
     return null;
   }
@@ -121,8 +124,10 @@ class AppState extends ChangeNotifier {
   Future<String?> login(String id, String pw) async {
     final key = id.trim().toLowerCase();
     final db = await _db;
-    final rows = await db.query('users',
-        where: 'username = ? OR email = ?', whereArgs: [key, key], limit: 1);
+    final rows = db
+        .rows('users')
+        .where((row) => row['username'] == key || row['email'] == key)
+        .toList();
     if (rows.isEmpty) {
       return _loginFromCloud(
           key, pw); // akun belum ada di HP ini: cari di server
@@ -162,11 +167,11 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  // ---------- Muat data pengguna dari SQLite ----------
+  // ---------- Muat data pengguna dari Hive ----------
   Future<bool> _load(String username) async {
     final db = await _db;
-    final rows = await db.query('users',
-        where: 'username = ?', whereArgs: [username], limit: 1);
+    final rows =
+        db.rows('users').where((row) => row['username'] == username).toList();
     if (rows.isEmpty) return false;
     final r = rows.first;
     final id = r['id'] as int;
@@ -176,28 +181,32 @@ class AppState extends ChangeNotifier {
     profileImagePath = _p.getString('profile_image_$username');
 
     holdings = {
-      for (final h
-          in await db.query('holdings', where: 'user_id = ?', whereArgs: [id]))
+      for (final h in db.rows('holdings').where((row) => row['user_id'] == id))
         h['symbol'] as String: (h['qty'] as num).toDouble()
     };
-    watchlist =
-        (await db.query('watchlist', where: 'user_id = ?', whereArgs: [id]))
-            .map((e) => e['symbol'] as String)
-            .toSet();
-    chain = (await db.query('blockchain',
-            where: 'user_id = ?', whereArgs: [id], orderBy: 'idx ASC'))
-        .map(Block.fromRow)
-        .toList();
+    watchlist = db
+        .rows('watchlist')
+        .where((row) => row['user_id'] == id)
+        .map((row) => row['symbol'] as String)
+        .toSet();
+    final blocks = db
+        .rows('blockchain')
+        .where((row) => row['user_id'] == id)
+        .toList()
+      ..sort((a, b) => (a['idx'] as int).compareTo(b['idx'] as int));
+    chain = blocks.map(Block.fromRow).toList();
     if (chain.isEmpty) {
       final g = Block.genesis();
       await _insertBlock(db, id, g);
       chain = [g];
     }
-    bestScore = Sqflite.firstIntValue(await db.rawQuery(
-            'SELECT MAX(skor) FROM skor_game WHERE user_id = ?', [id])) ??
-        0;
-    feedbacks = (await db.query('saran_kesan',
-            where: 'user_id = ?', whereArgs: [id], orderBy: 'waktu DESC'))
+    final scores = db.rows('skor_game').where((row) => row['user_id'] == id);
+    bestScore =
+        scores.fold<int>(0, (best, row) => max(best, row['skor'] as int));
+    final notes = db.rows('saran_kesan')
+      ..removeWhere((row) => row['user_id'] != id)
+      ..sort((a, b) => (b['waktu'] as int).compareTo(a['waktu'] as int));
+    feedbacks = notes
         .map((e) => {
               'rating': e['rating'],
               'category': e['kategori'],
@@ -206,8 +215,9 @@ class AppState extends ChangeNotifier {
               'time': e['waktu'],
             })
         .toList();
-    expenses = List<Map<String, dynamic>>.of(await db.query('expenses',
-        where: 'user_id = ?', whereArgs: [id], orderBy: 'waktu DESC'));
+    expenses = db.rows('expenses')
+      ..removeWhere((row) => row['user_id'] != id)
+      ..sort((a, b) => (b['waktu'] as int).compareTo(a['waktu'] as int));
     biometricEnabled = biometricEnabledFor(username);
     tampered = false;
     return true;
@@ -225,13 +235,12 @@ class AppState extends ChangeNotifier {
 
   Future<void> toggleWatch(String symbol) async {
     final db = await _db;
+    final key = '${_uid!}:$symbol';
     if (watchlist.contains(symbol)) {
-      await db.delete('watchlist',
-          where: 'user_id = ? AND symbol = ?', whereArgs: [_uid, symbol]);
+      await db.delete('watchlist', key);
       watchlist.remove(symbol);
     } else {
-      await db.insert('watchlist', {'user_id': _uid, 'symbol': symbol},
-          conflictAlgorithm: ConflictAlgorithm.ignore);
+      await db.put('watchlist', key, {'user_id': _uid, 'symbol': symbol});
       watchlist.add(symbol);
     }
     notifyListeners();
@@ -264,14 +273,21 @@ class AppState extends ChangeNotifier {
       prevHash: chain.last.hash,
     );
     final db = await _db;
-    await db.transaction((txn) async {
-      await txn.update('users', {'balance': balance},
-          where: 'id = ?', whereArgs: [_uid]);
-      await txn.insert('holdings',
-          {'user_id': _uid, 'symbol': c.symbol, 'qty': holdings[c.symbol]},
-          conflictAlgorithm: ConflictAlgorithm.replace);
-      await _insertBlock(txn, _uid!, block);
-    });
+    final account = db.row('users', _uid!)!;
+    account['balance'] = balance;
+    final holding = {
+      'user_id': _uid,
+      'symbol': c.symbol,
+      'qty': holdings[c.symbol],
+    };
+    await db.insert(
+      'blockchain',
+      _blockRow(_uid!, block),
+      additionalRecords: {
+        DbHelper.recordKey('users', _uid!): account,
+        DbHelper.recordKey('holdings', '${_uid!}:${c.symbol}'): holding,
+      },
+    );
     chain.add(block);
     notifyListeners();
     unawaited(syncUp());
@@ -280,11 +296,10 @@ class AppState extends ChangeNotifier {
 
   Future<void> resetBalance() async {
     final db = await _db;
-    await db.transaction((txn) async {
-      await txn.update('users', {'balance': initialBalance},
-          where: 'id = ?', whereArgs: [_uid]);
-      await txn.delete('holdings', where: 'user_id = ?', whereArgs: [_uid]);
-    });
+    final account = db.row('users', _uid!)!;
+    account['balance'] = initialBalance;
+    await db.put('users', _uid!, account);
+    await db.deleteWhere('holdings', (row) => row['user_id'] == _uid);
     balance = initialBalance;
     holdings = {};
     notifyListeners();
@@ -340,13 +355,9 @@ class AppState extends ChangeNotifier {
       'note': note.trim(),
       'waktu': date.millisecondsSinceEpoch,
     };
-    final updated = await db.update(
-      'expenses',
-      values,
-      where: 'id = ? AND user_id = ?',
-      whereArgs: [id, _uid],
-    );
-    if (updated == 0) return false;
+    final expense = db.row('expenses', id);
+    if (expense == null || expense['user_id'] != _uid) return false;
+    await db.put('expenses', id, {...expense, ...values});
 
     final index = expenses.indexWhere((expense) => expense['id'] == id);
     if (index >= 0) {
@@ -361,8 +372,9 @@ class AppState extends ChangeNotifier {
 
   Future<void> deleteExpense(int id) async {
     final db = await _db;
-    await db.delete('expenses',
-        where: 'id = ? AND user_id = ?', whereArgs: [id, _uid]);
+    final expense = db.row('expenses', id);
+    if (expense == null || expense['user_id'] != _uid) return;
+    await db.delete('expenses', id);
     expenses = expenses.where((expense) => expense['id'] != id).toList();
     notifyListeners();
   }
@@ -419,8 +431,8 @@ class AppState extends ChangeNotifier {
     var ok = false;
     try {
       final db = await _db;
-      final rows = await db.query('users',
-          where: 'username = ?', whereArgs: [uname], limit: 1);
+      final rows =
+          db.rows('users').where((row) => row['username'] == uname).toList();
       if (rows.isNotEmpty) {
         final u = rows.first;
         final id = u['id'] as int;
@@ -437,8 +449,9 @@ class AppState extends ChangeNotifier {
             ],
             'username');
         if (ok) {
-          final blocks = await db.query('blockchain',
-              where: 'user_id = ?', whereArgs: [id], orderBy: 'idx ASC');
+          final blocks = db.rows('blockchain')
+            ..removeWhere((row) => row['user_id'] != id)
+            ..sort((a, b) => (a['idx'] as int).compareTo(b['idx'] as int));
           ok = await SupabaseService.upsertIgnore(
             'blockchain',
             blocks
@@ -456,8 +469,8 @@ class AppState extends ChangeNotifier {
           );
         }
         if (ok) {
-          final scores = await db
-              .query('skor_game', where: 'user_id = ?', whereArgs: [id]);
+          final scores = db.rows('skor_game')
+            ..removeWhere((row) => row['user_id'] != id);
           ok = await SupabaseService.upsertIgnore(
             'skor_game',
             scores
@@ -468,8 +481,8 @@ class AppState extends ChangeNotifier {
           );
         }
         if (ok) {
-          final notes = await db
-              .query('saran_kesan', where: 'user_id = ?', whereArgs: [id]);
+          final notes = db.rows('saran_kesan')
+            ..removeWhere((row) => row['user_id'] != id);
           ok = await SupabaseService.upsertIgnore(
             'saran_kesan',
             notes
@@ -552,52 +565,50 @@ class AppState extends ChangeNotifier {
       } catch (_) {} // blok genesis bukan transaksi
     }
 
-    await db.transaction((txn) async {
-      final id = await txn.insert('users', {
-        'username': username,
-        'name': r['name'],
-        'email': r['email'],
-        'salt': r['salt'],
-        'password_hash': r['password_hash'],
-        'balance': bal,
-        'created_at': DateTime.now().millisecondsSinceEpoch,
-      });
-      for (final s in ['BTC', 'ETH', 'SOL']) {
-        await txn.insert('watchlist', {'user_id': id, 'symbol': s});
-      }
-      for (final b in blocks) {
-        await txn.insert('blockchain', {
-          'user_id': id,
-          'idx': b['idx'],
-          'data': b['data'],
-          'timestamp': b['ts'],
-          'prev_hash': b['prev_hash'],
-          'nonce': b['nonce'],
-          'hash': b['hash'],
-        });
-      }
-      if (blocks.isEmpty) await _insertBlock(txn, id, Block.genesis());
-      for (final e in hold.entries) {
-        if (e.value > 1e-12) {
-          await txn.insert(
-              'holdings', {'user_id': id, 'symbol': e.key, 'qty': e.value});
-        }
-      }
-      for (final s in scores) {
-        await txn.insert('skor_game',
-            {'user_id': id, 'skor': s['skor'], 'waktu': s['waktu']});
-      }
-      for (final n in notes) {
-        await txn.insert('saran_kesan', {
-          'user_id': id,
-          'rating': n['rating'],
-          'kategori': n['kategori'],
-          'kesan': n['kesan'],
-          'saran': n['saran'],
-          'waktu': n['waktu'],
-        });
-      }
+    final id = await db.insert('users', {
+      'username': username,
+      'name': r['name'],
+      'email': r['email'],
+      'salt': r['salt'],
+      'password_hash': r['password_hash'],
+      'balance': bal,
+      'created_at': DateTime.now().millisecondsSinceEpoch,
     });
+    for (final s in ['BTC', 'ETH', 'SOL']) {
+      await db.put('watchlist', '$id:$s', {'user_id': id, 'symbol': s});
+    }
+    for (final b in blocks) {
+      await db.insert('blockchain', {
+        'user_id': id,
+        'idx': b['idx'],
+        'data': b['data'],
+        'timestamp': b['ts'],
+        'prev_hash': b['prev_hash'],
+        'nonce': b['nonce'],
+        'hash': b['hash'],
+      });
+    }
+    if (blocks.isEmpty) await _insertBlock(db, id, Block.genesis());
+    for (final e in hold.entries) {
+      if (e.value > 1e-12) {
+        await db.put('holdings', '$id:${e.key}',
+            {'user_id': id, 'symbol': e.key, 'qty': e.value});
+      }
+    }
+    for (final s in scores) {
+      await db.insert(
+          'skor_game', {'user_id': id, 'skor': s['skor'], 'waktu': s['waktu']});
+    }
+    for (final n in notes) {
+      await db.insert('saran_kesan', {
+        'user_id': id,
+        'rating': n['rating'],
+        'kategori': n['kategori'],
+        'kesan': n['kesan'],
+        'saran': n['saran'],
+        'waktu': n['waktu'],
+      });
+    }
   }
 
   // ---------- Blockchain ----------
@@ -618,7 +629,7 @@ class AppState extends ChangeNotifier {
   bool get chainValid => validity().every((v) => v);
 
   /// Untuk demo/pengujian: ubah data satu blok di memori TANPA menghitung ulang hash.
-  /// Database tidak disentuh, jadi tombol "Pulihkan" cukup memuat ulang dari SQLite.
+  /// Database tidak disentuh, jadi tombol "Pulihkan" cukup memuat ulang dari Hive.
   void tamperChain() {
     if (chain.length < 2) return;
     chain[1].data = chain[1].data.replaceFirst('"rupiah":', '"rupiah":9');

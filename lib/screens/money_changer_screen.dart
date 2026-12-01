@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:get/get.dart';
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 
@@ -30,30 +31,37 @@ class MoneyChangerScreen extends StatefulWidget {
   State<MoneyChangerScreen> createState() => _MoneyChangerScreenState();
 }
 
-class _MoneyChangerScreenState extends State<MoneyChangerScreen> {
-  static const _searchRadiusMeters = 10000;
-  static final _overpassUri =
-      Uri.parse('https://overpass-api.de/api/interpreter');
+// GetX mengelola state reaktif lokasi GPS dan hasil pencarian LBS.
+class MoneyChangerController extends GetxController {
+  static const searchRadiusMeters = 50000;
+  static const _overpassUris = [
+    'https://overpass-api.de/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter',
+  ];
 
-  LatLng? _userPosition;
-  List<_Place> _places = [];
-  bool _loadingLocation = true;
-  bool _loadingPlaces = false;
-  String? _error;
+  // .obs/Rxn membuat perubahan lokasi dan status otomatis terpantau oleh Obx.
+  final userPosition = Rxn<LatLng>();
+  final places = <_Place>[].obs;
+  final loadingLocation = true.obs;
+  final loadingPlaces = false.obs;
+  final error = Rxn<String>();
+  final MapController mapController = MapController();
 
   @override
-  void initState() {
-    super.initState();
-    _locateAndSearch();
+  void onInit() {
+    super.onInit();
+    locateAndSearch();
   }
 
-  Future<void> _locateAndSearch() async {
-    if (mounted) {
-      setState(() {
-        _loadingLocation = true;
-        _error = null;
-      });
-    }
+  @override
+  void onClose() {
+    mapController.dispose();
+    super.onClose();
+  }
+
+  Future<void> locateAndSearch() async {
+    loadingLocation.value = true;
+    error.value = null;
 
     try {
       if (!await Geolocator.isLocationServiceEnabled()) {
@@ -79,28 +87,23 @@ class _MoneyChangerScreenState extends State<MoneyChangerScreen> {
       );
       final userPosition = LatLng(position.latitude, position.longitude);
 
-      if (!mounted) return;
-      setState(() {
-        _userPosition = userPosition;
-        _loadingLocation = false;
-        _loadingPlaces = true;
-      });
+      if (isClosed) return;
+      this.userPosition.value = userPosition;
+      loadingLocation.value = false;
+      loadingPlaces.value = true;
 
-      final places = await _fetchPlaces(userPosition);
-      if (!mounted) return;
-      setState(() {
-        _places = places;
-        _loadingPlaces = false;
-      });
+      final foundPlaces = await _fetchPlaces(userPosition);
+      if (isClosed) return;
+      places.assignAll(foundPlaces);
+      loadingPlaces.value = false;
+      _focusNearestPlace(foundPlaces);
     } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _loadingLocation = false;
-        _loadingPlaces = false;
-        _error = error is Exception
-            ? error.toString().replaceFirst('Exception: ', '')
-            : 'Lokasi atau data money changer gagal dimuat: $error';
-      });
+      if (isClosed) return;
+      loadingLocation.value = false;
+      loadingPlaces.value = false;
+      this.error.value = error is Exception
+          ? error.toString().replaceFirst('Exception: ', '')
+          : 'Lokasi atau data money changer gagal dimuat: $error';
     }
   }
 
@@ -108,69 +111,79 @@ class _MoneyChangerScreenState extends State<MoneyChangerScreen> {
     final query = '''
 [out:json][timeout:20];
 (
-  nwr(around:$_searchRadiusMeters,${center.latitude},${center.longitude})["shop"="currency_exchange"];
-  nwr(around:$_searchRadiusMeters,${center.latitude},${center.longitude})["amenity"="bureau_de_change"];
-  nwr(around:$_searchRadiusMeters,${center.latitude},${center.longitude})["currency:exchange"="yes"];
+  nwr(around:$searchRadiusMeters,${center.latitude},${center.longitude})["shop"="currency_exchange"];
+  nwr(around:$searchRadiusMeters,${center.latitude},${center.longitude})["amenity"="bureau_de_change"];
+  nwr(around:$searchRadiusMeters,${center.latitude},${center.longitude})["amenity"="money_exchange"];
+  nwr(around:$searchRadiusMeters,${center.latitude},${center.longitude})["currency:exchange"="yes"];
 );
 out center tags;
 ''';
 
-    final response = await http.post(
-      _overpassUri,
-      headers: const {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        'User-Agent': 'CoinWise/1.0 (educational mobile app)',
-      },
-      body: {'data': query},
-    ).timeout(const Duration(seconds: 25));
-    if (response.statusCode != 200) {
-      throw Exception(
-          'Pencarian peta gagal (HTTP ${response.statusCode}). Coba lagi nanti.');
+    for (final uriString in _overpassUris) {
+      try {
+        final response = await http.post(
+          Uri.parse(uriString),
+          headers: const {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'User-Agent': 'CoinWise/1.0 (educational mobile app)',
+          },
+          body: {'data': query},
+        ).timeout(const Duration(seconds: 25));
+
+        if (response.statusCode != 200) {
+          continue;
+        }
+
+        final json = jsonDecode(response.body) as Map<String, dynamic>;
+        final elements = json['elements'] as List<dynamic>? ?? [];
+        final placesById = <String, _Place>{};
+
+        for (final element in elements) {
+          final item = Map<String, dynamic>.from(element as Map);
+          final tags = Map<String, dynamic>.from(item['tags'] as Map? ?? {});
+          final coordinates = item['type'] == 'node'
+              ? item
+              : Map<String, dynamic>.from(item['center'] as Map? ?? {});
+          final latitude = coordinates['lat'];
+          final longitude = coordinates['lon'];
+          if (latitude is! num || longitude is! num) continue;
+
+          final street = tags['addr:street'] as String?;
+          final houseNumber = tags['addr:housenumber'] as String?;
+          final city = tags['addr:city'] as String?;
+          final address = [
+            if (street != null && street.isNotEmpty)
+              [street, houseNumber]
+                  .whereType<String>()
+                  .where((part) => part.isNotEmpty)
+                  .join(' '),
+            if (city != null && city.isNotEmpty) city,
+          ].join(', ');
+
+          final id = '${item['type']}/${item['id']}';
+          placesById[id] = _Place(
+            name: (tags['name'] as String?)?.trim().isNotEmpty == true
+                ? (tags['name'] as String).trim()
+                : 'Money changer tanpa nama',
+            address: address.isEmpty
+                ? 'Alamat tidak tercantum di OpenStreetMap'
+                : address,
+            hours: tags['opening_hours'] as String?,
+            position: LatLng(latitude.toDouble(), longitude.toDouble()),
+          );
+        }
+
+        final places = placesById.values.toList()
+          ..sort((a, b) => _distance(center, a.position)
+              .compareTo(_distance(center, b.position)));
+        return places;
+      } on Exception {
+        continue;
+      }
     }
 
-    final json = jsonDecode(response.body) as Map<String, dynamic>;
-    final elements = json['elements'] as List<dynamic>? ?? [];
-    final placesById = <String, _Place>{};
-
-    for (final element in elements) {
-      final item = Map<String, dynamic>.from(element as Map);
-      final tags = Map<String, dynamic>.from(item['tags'] as Map? ?? {});
-      final coordinates = item['type'] == 'node'
-          ? item
-          : Map<String, dynamic>.from(item['center'] as Map? ?? {});
-      final latitude = coordinates['lat'];
-      final longitude = coordinates['lon'];
-      if (latitude is! num || longitude is! num) continue;
-
-      final street = tags['addr:street'] as String?;
-      final houseNumber = tags['addr:housenumber'] as String?;
-      final city = tags['addr:city'] as String?;
-      final address = [
-        if (street != null && street.isNotEmpty)
-          [street, houseNumber]
-              .whereType<String>()
-              .where((part) => part.isNotEmpty)
-              .join(' '),
-        if (city != null && city.isNotEmpty) city,
-      ].join(', ');
-
-      final id = '${item['type']}/${item['id']}';
-      placesById[id] = _Place(
-        name: (tags['name'] as String?)?.trim().isNotEmpty == true
-            ? (tags['name'] as String).trim()
-            : 'Money changer tanpa nama',
-        address: address.isEmpty
-            ? 'Alamat tidak tercantum di OpenStreetMap'
-            : address,
-        hours: tags['opening_hours'] as String?,
-        position: LatLng(latitude.toDouble(), longitude.toDouble()),
-      );
-    }
-
-    final places = placesById.values.toList()
-      ..sort((a, b) => _distance(center, a.position)
-          .compareTo(_distance(center, b.position)));
-    return places;
+    throw Exception(
+        'Server pencarian tempat sedang tidak tersedia. Coba lagi beberapa saat.');
   }
 
   double _distance(LatLng from, LatLng to) => Geolocator.distanceBetween(
@@ -180,20 +193,51 @@ out center tags;
         to.longitude,
       );
 
-  String _distanceLabel(LatLng position) {
-    final distance = _distance(_userPosition!, position);
+  String distanceLabel(LatLng position) {
+    final distance = _distance(userPosition.value!, position);
     return distance < 1000
         ? '${distance.round()} m'
         : '${(distance / 1000).toStringAsFixed(1)} km';
   }
 
+  void _focusNearestPlace([List<_Place>? foundPlaces]) {
+    final center = userPosition.value;
+    final availablePlaces = foundPlaces ?? places;
+    if (availablePlaces.isEmpty) return;
+    final nearest = availablePlaces.first;
+    if (center == null) return;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (isClosed) return;
+      mapController.fitCamera(
+        CameraFit.coordinates(
+          coordinates: [center, nearest.position],
+          padding: const EdgeInsets.all(64),
+          maxZoom: 16,
+          minZoom: 8,
+        ),
+      );
+    });
+  }
+}
+
+class _MoneyChangerScreenState extends State<MoneyChangerScreen> {
   @override
   Widget build(BuildContext context) {
-    final center = _userPosition;
-    final places = [..._places];
+    // GetBuilder menyediakan controller; Obx memperbarui UI saat state Rx berubah.
+    return GetBuilder<MoneyChangerController>(
+      init: MoneyChangerController(),
+      builder: (controller) => Obx(() => _buildScreen(context, controller)),
+    );
+  }
+
+  Widget _buildScreen(BuildContext context, MoneyChangerController controller) {
+    final center = controller.userPosition.value;
+    final places = [...controller.places];
     if (center != null) {
-      places.sort((a, b) => _distance(center, a.position)
-          .compareTo(_distance(center, b.position)));
+      places.sort((a, b) => controller._distance(center, a.position).compareTo(
+            controller._distance(center, b.position),
+          ));
     }
 
     return Scaffold(
@@ -201,9 +245,18 @@ out center tags;
         title: const Text('Money Changer Terdekat'),
         actions: [
           IconButton(
+            tooltip: 'Fokus ke money changer terdekat',
+            onPressed: controller.places.isEmpty
+                ? null
+                : () => controller._focusNearestPlace(controller.places),
+            icon: const Icon(Icons.my_location),
+          ),
+          IconButton(
             tooltip: 'Perbarui lokasi dan tempat',
-            onPressed:
-                _loadingLocation || _loadingPlaces ? null : _locateAndSearch,
+            onPressed: controller.loadingLocation.value ||
+                    controller.loadingPlaces.value
+                ? null
+                : controller.locateAndSearch,
             icon: const Icon(Icons.refresh),
           ),
         ],
@@ -213,16 +266,48 @@ out center tags;
           Expanded(
             flex: 5,
             child: center == null
-                ? _locationStatus()
+                ? _locationStatus(controller)
                 : FlutterMap(
                     key: ValueKey('${center.latitude}_${center.longitude}'),
-                    options: MapOptions(initialCenter: center, initialZoom: 14),
+                    mapController: controller.mapController,
+                    options: MapOptions(
+                      initialCenter: center,
+                      initialZoom:
+                          MoneyChangerController.searchRadiusMeters >= 50000
+                              ? 10
+                              : 12,
+                    ),
                     children: [
                       TileLayer(
                         urlTemplate:
                             'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                         userAgentPackageName: 'com.example.coinwise',
                       ),
+                      CircleLayer(
+                        circles: [
+                          CircleMarker(
+                            point: center,
+                            radius: MoneyChangerController.searchRadiusMeters
+                                .toDouble(),
+                            useRadiusInMeter: true,
+                            color: AppColors.teal.withValues(alpha: 0.08),
+                            borderStrokeWidth: 2,
+                            borderColor: AppColors.teal.withValues(alpha: 0.7),
+                          ),
+                        ],
+                      ),
+                      if (places.isNotEmpty)
+                        PolylineLayer(
+                          polylines: [
+                            Polyline(
+                              points: [center, places.first.position],
+                              color: AppColors.tealDark,
+                              borderColor: Colors.white,
+                              borderStrokeWidth: 2,
+                              strokeWidth: 3,
+                            ),
+                          ],
+                        ),
                       MarkerLayer(
                         markers: [
                           Marker(
@@ -238,13 +323,45 @@ out center tags;
                               ),
                             ),
                           ),
-                          for (final place in places)
+                          for (var i = 0; i < places.length; i++)
                             Marker(
-                              point: place.position,
-                              width: 40,
-                              height: 40,
-                              child: const Icon(Icons.location_on,
-                                  color: AppColors.danger, size: 40),
+                              point: places[i].position,
+                              width: i == 0 ? 92 : 44,
+                              height: i == 0 ? 68 : 44,
+                              alignment: Alignment.topCenter,
+                              child: i == 0
+                                  ? Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 6, vertical: 3),
+                                          decoration: BoxDecoration(
+                                            color: AppColors.tealDark,
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                          ),
+                                          child: const Text(
+                                            'TERDEKAT',
+                                            style: TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 9,
+                                              fontWeight: FontWeight.w800,
+                                            ),
+                                          ),
+                                        ),
+                                        const Icon(
+                                          Icons.location_on,
+                                          color: AppColors.tealDark,
+                                          size: 44,
+                                        ),
+                                      ],
+                                    )
+                                  : const Icon(
+                                      Icons.location_on,
+                                      color: AppColors.danger,
+                                      size: 40,
+                                    ),
                             ),
                         ],
                       ),
@@ -262,7 +379,7 @@ out center tags;
               padding: const EdgeInsets.all(16),
               children: [
                 Text(
-                  _loadingPlaces
+                  controller.loadingPlaces.value
                       ? 'Mencari money changer...'
                       : '${places.length} Money Changer di Sekitar',
                   style: const TextStyle(
@@ -271,26 +388,27 @@ out center tags;
                 Text(
                   center == null
                       ? 'Lokasi GPS belum tersedia.'
-                      : 'Lokasi GPS aktif • Data tempat dari OpenStreetMap dalam radius ${_searchRadiusMeters ~/ 1000} km.',
+                      : 'Lokasi GPS aktif • Data tempat dari OpenStreetMap dalam radius ${MoneyChangerController.searchRadiusMeters ~/ 1000} km.',
                   style: const TextStyle(fontSize: 11, color: AppColors.muted),
                 ),
-                if (_loadingPlaces) ...[
+                if (controller.loadingPlaces.value) ...[
                   const SizedBox(height: 14),
                   const Center(child: CircularProgressIndicator()),
                 ],
-                if (_error != null) ...[
+                if (controller.error.value != null) ...[
                   const SizedBox(height: 10),
                   AppCard(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(_error!,
+                        Text(controller.error.value!,
                             style: const TextStyle(color: AppColors.danger)),
                         const SizedBox(height: 8),
                         OutlinedButton.icon(
-                          onPressed: _loadingLocation || _loadingPlaces
+                          onPressed: controller.loadingLocation.value ||
+                                  controller.loadingPlaces.value
                               ? null
-                              : _locateAndSearch,
+                              : controller.locateAndSearch,
                           icon: const Icon(Icons.refresh),
                           label: const Text('Coba lagi'),
                         ),
@@ -299,8 +417,8 @@ out center tags;
                   ),
                 ],
                 if (center != null &&
-                    !_loadingPlaces &&
-                    _error == null &&
+                    !controller.loadingPlaces.value &&
+                    controller.error.value == null &&
                     places.isEmpty)
                   const Padding(
                     padding: EdgeInsets.only(top: 16),
@@ -309,17 +427,35 @@ out center tags;
                       style: TextStyle(color: AppColors.muted),
                     ),
                   ),
-                for (final place in places)
+                for (var i = 0; i < places.length; i++)
                   Padding(
                     padding: const EdgeInsets.only(top: 10),
                     child: AppCard(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(place.name,
+                          if (i == 0)
+                            Container(
+                              margin: const EdgeInsets.only(bottom: 8),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: AppColors.tealSoft,
+                                borderRadius: BorderRadius.circular(99),
+                              ),
+                              child: const Text(
+                                'BUKTI MONEY CHANGER TERDEKAT',
+                                style: TextStyle(
+                                  color: AppColors.tealDark,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                          Text(places[i].name,
                               style:
                                   const TextStyle(fontWeight: FontWeight.w700)),
-                          Text(place.address,
+                          Text(places[i].address,
                               style: const TextStyle(
                                   color: AppColors.muted, fontSize: 12)),
                           const SizedBox(height: 6),
@@ -327,11 +463,12 @@ out center tags;
                             children: [
                               const Icon(Icons.directions_walk,
                                   size: 16, color: AppColors.tealDark),
-                              Text(' ${_distanceLabel(place.position)}'),
+                              Text(
+                                  ' ${controller.distanceLabel(places[i].position)}'),
                             ],
                           ),
-                          if (place.hours != null)
-                            Text('Jam buka: ${place.hours}',
+                          if (places[i].hours != null)
+                            Text('Jam buka: ${places[i].hours}',
                                 style: const TextStyle(fontSize: 12)),
                         ],
                       ),
@@ -345,29 +482,29 @@ out center tags;
     );
   }
 
-  Widget _locationStatus() => Center(
+  Widget _locationStatus(MoneyChangerController controller) => Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (_loadingLocation)
+              if (controller.loadingLocation.value)
                 const CircularProgressIndicator()
               else
                 const Icon(Icons.location_off,
                     size: 40, color: AppColors.muted),
               const SizedBox(height: 12),
               Text(
-                _loadingLocation
+                controller.loadingLocation.value
                     ? 'Mencari lokasi GPS...'
-                    : (_error ?? 'Lokasi belum tersedia.'),
+                    : (controller.error.value ?? 'Lokasi belum tersedia.'),
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: AppColors.muted),
               ),
-              if (!_loadingLocation) ...[
+              if (!controller.loadingLocation.value) ...[
                 const SizedBox(height: 8),
                 OutlinedButton.icon(
-                  onPressed: _locateAndSearch,
+                  onPressed: controller.locateAndSearch,
                   icon: const Icon(Icons.my_location),
                   label: const Text('Aktifkan / coba lagi'),
                 ),

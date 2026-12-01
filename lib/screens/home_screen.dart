@@ -59,7 +59,7 @@ class _HomeScreenState extends State<HomeScreen> {
     super.dispose();
   }
 
-  // Mendaftarkan pengingat lokal satu jam sekali setelah halaman siap.
+  // Mendaftarkan pengingat lokal satu menit sekali setelah halaman siap.
   Future<void> _scheduleExpenseReminder() async {
     try {
       final scheduled =

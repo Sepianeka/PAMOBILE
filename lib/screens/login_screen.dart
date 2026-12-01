@@ -42,17 +42,22 @@ class _LoginScreenState extends State<LoginScreen> {
   Future<void> _biometric() async {
     final app = AppState.instance;
     if (!await BiometricService.available()) {
-      if (mounted) showSnack(context, 'Biometrik tidak tersedia di perangkat ini', error: true);
+      if (mounted)
+        showSnack(context, 'Biometrik tidak tersedia di perangkat ini',
+            error: true);
       return;
     }
     final u = app.lastUser;
     if (u == null || !app.biometricEnabledFor(u)) {
       if (mounted) {
-        showSnack(context, 'Masuk dengan password dulu, lalu aktifkan biometrik di menu Profil', error: true);
+        showSnack(context,
+            'Masuk dengan password dulu, lalu aktifkan biometrik di menu Profil',
+            error: true);
       }
       return;
     }
-    final ok = await BiometricService.authenticate('Verifikasi sidik jari untuk masuk ke CoinWise');
+    final ok = await BiometricService.authenticate(
+        'Verifikasi sidik jari untuk masuk ke CoinWise');
     if (!ok || !mounted) return;
     if (await app.loginWithBiometricSession()) _toHome();
   }
@@ -69,13 +74,19 @@ class _LoginScreenState extends State<LoginScreen> {
               children: [
                 Icon(Icons.school, color: AppColors.primary),
                 SizedBox(width: 8),
-                Text('CoinWise', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: AppColors.primary)),
+                Text('CoinWise',
+                    style: TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.w800,
+                        color: AppColors.primary)),
               ],
             ),
             const SizedBox(height: 28),
-            const Text('Masuk', style: TextStyle(fontSize: 32, fontWeight: FontWeight.w800)),
+            const Text('Masuk',
+                style: TextStyle(fontSize: 32, fontWeight: FontWeight.w800)),
             const SizedBox(height: 6),
-            const Text('Selamat datang kembali! Yuk lanjut asah literasi finansialmu hari ini.',
+            const Text(
+                'Selamat datang kembali! Yuk lanjut asah literasi finansialmu hari ini.',
                 style: TextStyle(color: AppColors.muted)),
             const SizedBox(height: 24),
             TextField(
@@ -101,33 +112,49 @@ class _LoginScreenState extends State<LoginScreen> {
               onSubmitted: (_) => _login(),
             ),
             const SizedBox(height: 22),
-            PrimaryButton(label: 'Masuk', icon: Icons.arrow_forward, onPressed: _login, loading: _loading),
+            PrimaryButton(
+                label: 'Masuk',
+                icon: Icons.arrow_forward,
+                onPressed: _login,
+                loading: _loading),
             const SizedBox(height: 22),
             const Row(children: [
               Expanded(child: Divider()),
               Padding(
                 padding: EdgeInsets.symmetric(horizontal: 12),
-                child: Text('atau masuk lebih cepat', style: TextStyle(color: AppColors.muted, fontSize: 12)),
+                child: Text('atau masuk lebih cepat',
+                    style: TextStyle(color: AppColors.muted, fontSize: 12)),
               ),
               Expanded(child: Divider()),
             ]),
             const SizedBox(height: 16),
-            OutlineTealButton(label: 'Masuk dengan Biometrik', icon: Icons.fingerprint, onPressed: _biometric),
+            OutlineTealButton(
+              label: 'Masuk dengan Biometrik',
+              icon: Icons.fingerprint,
+              onPressed: _biometric,
+            ),
             const SizedBox(height: 24),
             Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                const Text('Belum punya akun? ', style: TextStyle(color: AppColors.muted)),
+                const Text('Belum punya akun? ',
+                    style: TextStyle(color: AppColors.muted)),
                 GestureDetector(
-                  onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const RegisterScreen())),
+                  onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                          builder: (_) => const RegisterScreen())),
                   child: const Text('Daftar Sekarang',
-                      style: TextStyle(color: AppColors.primary, fontWeight: FontWeight.w700)),
+                      style: TextStyle(
+                          color: AppColors.primary,
+                          fontWeight: FontWeight.w700)),
                 ),
               ],
             ),
             const SizedBox(height: 20),
             const Center(
-              child: Text('Password disimpan sebagai hash + salt, bukan teks asli',
+              child: Text(
+                  'Password disimpan sebagai hash + salt, bukan teks asli',
                   style: TextStyle(color: AppColors.hint, fontSize: 11)),
             ),
           ],

@@ -1,6 +1,7 @@
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:get/get.dart';
 import '../theme/app_theme.dart';
 import '../widgets/widgets.dart';
 import 'ai_screen.dart';
@@ -26,7 +27,10 @@ class _LearnScreenState extends State<LearnScreen> {
     super.dispose();
   }
 
-  void _open(Widget w) => Navigator.push(context, MaterialPageRoute(builder: (_) => w));
+  void _open(Widget w) {
+    // Navigasi fitur belajar menggunakan GetX.
+    Get.to(() => w);
+  }
 
   @override
   Widget build(BuildContext context) {

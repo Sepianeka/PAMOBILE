@@ -13,6 +13,30 @@ class NotificationScreen extends StatefulWidget {
 class _NotificationScreenState extends State<NotificationScreen> {
   late Future<bool> _reminderScheduled =
       NotificationService.isHourlyExpenseReminderScheduled();
+  bool _sendingManual = false;
+
+  Future<void> _showNow() async {
+    setState(() => _sendingManual = true);
+    final sent = await NotificationService.showExpenseReminderNow();
+    if (!mounted) return;
+    setState(() => _sendingManual = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(sent
+            ? 'Notifikasi berhasil dikirim.'
+            : 'Izin notifikasi belum aktif.'),
+      ),
+    );
+  }
+
+  Future<void> _toggleHourly(bool enable) async {
+    if (enable) {
+      await NotificationService.scheduleHourlyExpenseReminder();
+    } else {
+      await NotificationService.cancelHourlyExpenseReminder();
+    }
+    await _refreshStatus();
+  }
 
   Future<void> _refreshStatus() async {
     setState(() {
@@ -92,6 +116,36 @@ class _NotificationScreenState extends State<NotificationScreen> {
                               fontSize: 12,
                               fontWeight: FontWeight.w600,
                             ),
+                          );
+                        },
+                      ),
+                      const SizedBox(height: 12),
+                      FilledButton.icon(
+                        onPressed: _sendingManual ? null : _showNow,
+                        icon: _sendingManual
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.notifications),
+                        label: const Text('Kirim notifikasi sekarang'),
+                      ),
+                      const SizedBox(height: 4),
+                      FutureBuilder<bool>(
+                        future: _reminderScheduled,
+                        builder: (context, snapshot) {
+                          final enabled = snapshot.data == true;
+                          return SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('Pengingat otomatis'),
+                            subtitle: const Text('Muncul setiap 1 jam'),
+                            value: enabled,
+                            onChanged: snapshot.connectionState ==
+                                    ConnectionState.waiting
+                                ? null
+                                : _toggleHourly,
                           );
                         },
                       ),

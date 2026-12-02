@@ -8,6 +8,19 @@ class NotificationService {
   static final _plugin = FlutterLocalNotificationsPlugin();
   static bool _initialized = false;
   static const _expenseReminderId = 1;
+  static const _manualReminderId = 2;
+
+  static const NotificationDetails _expenseDetails = NotificationDetails(
+    android: AndroidNotificationDetails(
+      'coinwise_reminders',
+      'Pengingat CoinWise',
+      channelDescription: 'Pengingat pencatatan keuangan di CoinWise.',
+      importance: Importance.high,
+      priority: Priority.high,
+      icon: '@mipmap/ic_launcher',
+    ),
+    iOS: DarwinNotificationDetails(),
+  );
 
   // Inisialisasi plugin cukup dilakukan sekali selama aplikasi berjalan.
   static Future<void> _initialize() async {
@@ -33,14 +46,9 @@ class NotificationService {
     return pending.any((notification) => notification.id == _expenseReminderId);
   }
 
-  // Meminta izin, mengganti jadwal lama, lalu menjadwalkan tiap satu jam.
-  static Future<bool> scheduleHourlyExpenseReminder() async {
+  // Meminta izin notifikasi sebelum notifikasi manual atau jadwal otomatis.
+  static Future<bool> _requestPermission() async {
     await _initialize();
-
-    // Hapus jadwal lama lebih dulu agar interval satu menit tidak tertinggal,
-    // termasuk saat izin notifikasi sudah dicabut.
-    await _plugin.cancel(id: _expenseReminderId);
-
     if (defaultTargetPlatform == TargetPlatform.android) {
       final android = _plugin.resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin>();
@@ -59,6 +67,26 @@ class NotificationService {
       );
       if (permissionGranted == false) return false;
     }
+    return true;
+  }
+
+  // Menampilkan notifikasi segera saat pengguna menekan tombol.
+  static Future<bool> showExpenseReminderNow() async {
+    if (!await _requestPermission()) return false;
+    await _plugin.show(
+      id: _manualReminderId,
+      title: 'Pengingat CoinWise',
+      body:
+          'Jangan lupa catat pengeluaranmu hari ini agar keuangan tetap terpantau.',
+      notificationDetails: _expenseDetails,
+    );
+    return true;
+  }
+
+  // Meminta izin, mengganti jadwal lama, lalu menjadwalkan tiap satu jam.
+  static Future<bool> scheduleHourlyExpenseReminder() async {
+    await _plugin.cancel(id: _expenseReminderId);
+    if (!await _requestPermission()) return false;
 
     await _plugin.periodicallyShow(
       id: _expenseReminderId,
@@ -67,18 +95,14 @@ class NotificationService {
           'Jangan lupa catat pengeluaranmu hari ini agar keuangan tetap terpantau.',
       repeatInterval: RepeatInterval.hourly,
       androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
-      notificationDetails: const NotificationDetails(
-        android: AndroidNotificationDetails(
-          'coinwise_reminders',
-          'Pengingat CoinWise',
-          channelDescription: 'Pengingat pencatatan keuangan di CoinWise.',
-          importance: Importance.high,
-          priority: Priority.high,
-          icon: '@mipmap/ic_launcher',
-        ),
-        iOS: DarwinNotificationDetails(),
-      ),
+      notificationDetails: _expenseDetails,
     );
     return true;
+  }
+
+  // Menonaktifkan pengingat otomatis 1 jam.
+  static Future<void> cancelHourlyExpenseReminder() async {
+    await _initialize();
+    await _plugin.cancel(id: _expenseReminderId);
   }
 }
